@@ -41,8 +41,10 @@ jobs:
     # "steps" = os passos, executados em ordem, de cima para baixo
     steps:
       # 1. Baixa o código do repositório para dentro da máquina
+      #    (v6: versão que roda no Node 24. O GitHub desligou o Node 20 em setembro de 2026,
+      #    então as versões v4 só funcionam "forçadas" e geram aviso amarelo em cada execução.)
       - name: Baixar o código
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       # 2. Instala o PHP com as extensões que o AlpDesk usa
       #    (pdo_sqlite para o banco dos testes, gd e zip para planilhas e QR Code...)
@@ -56,10 +58,17 @@ jobs:
 
       # 3. Guarda as bibliotecas baixadas entre uma execução e outra (cache).
       #    Assim a pipeline não baixa tudo de novo a cada push e fica bem mais rápida.
+      #    Primeiro pergunta ao Composer ONDE fica a pasta de cache: no Linux do GitHub ela é
+      #    ~/.cache/composer/files, e não ~/.composer/cache/files (o caminho antigo nunca era
+      #    encontrado, então o cache nunca funcionava).
+      - name: Descobrir a pasta de cache do Composer
+        id: composer-cache
+        run: echo "dir=$(composer config cache-files-dir)" >> "$GITHUB_OUTPUT"
+
       - name: Cache do Composer
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
-          path: ~/.composer/cache/files
+          path: ${{ steps.composer-cache.outputs.dir }}
           key: composer-${{ matrix.php }}-${{ hashFiles('composer.lock') }}
           restore-keys: composer-${{ matrix.php }}-
 
@@ -70,7 +79,7 @@ jobs:
       # 5. Instala o Node e gera o CSS/JS. As telas usam @vite: sem os arquivos
       #    gerados em public/build, os testes que abrem páginas falham.
       - name: Instalar Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: '22'
           cache: npm
@@ -93,9 +102,7 @@ jobs:
         run: php artisan test
 
       # 8. Confere se alguma biblioteca tem falha de segurança conhecida.
-      #    "continue-on-error" = se achar algo, avisa no relatório, mas não deixa
-      #    o commit vermelho. Depois de atualizar Laravel e Livewire, você pode
-      #    apagar essa linha para que uma falha de segurança também bloqueie.
+      #    Se achar alguma, o commit fica com X vermelho, igual a um teste que falhou.
+      #    Para resolver: rodar "composer audit" no Laragon e atualizar a biblioteca indicada.
       - name: Auditoria de segurança das bibliotecas
         run: composer audit
-        continue-on-error: true

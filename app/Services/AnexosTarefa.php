@@ -6,6 +6,8 @@ use App\Models\Task;
 use App\Models\TaskAttachment;
 use App\Models\User;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 
 /**
  * Guarda os anexos das tarefas (imagens e PDF) numa pasta privada,
@@ -56,16 +58,23 @@ class AnexosTarefa
                 continue;
             }
 
-            // Nome aleatório e extensão pelo conteúdo do arquivo (já validado)
-            $caminho = $arquivo->store(TaskAttachment::PASTA, 'local');
-
-            $tarefa->anexos()->create([
+            // Lê tudo o que precisamos ANTES de mover: depois do move() o arquivo temporário deixa de existir
+            $dados = [
                 'user_id' => $autor?->id,
                 'nome_original' => mb_substr($arquivo->getClientOriginalName(), 0, 255),
-                'arquivo' => basename($caminho),
                 'mime' => $arquivo->getMimeType() ?: 'application/octet-stream',
                 'tamanho' => (int) $arquivo->getSize(),
-            ]);
+            ];
+
+            // Nome aleatório e extensão pelo conteúdo do arquivo (já validado)
+            $nome = Str::random(40).'.'.($arquivo->guessExtension() ?: 'bin');
+
+            // move() em vez de store(): o store() depende do "caminho real" (realpath) do arquivo
+            // temporário, que em algumas instalações do Windows/Laragon volta vazio e causa
+            // "Path must not be empty". É a mesma correção já feita na Central de Ajuda.
+            $arquivo->move(Storage::disk('local')->path(TaskAttachment::PASTA), $nome);
+
+            $tarefa->anexos()->create($dados + ['arquivo' => $nome]);
 
             $guardados++;
         }

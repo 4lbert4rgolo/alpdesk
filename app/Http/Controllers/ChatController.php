@@ -7,6 +7,7 @@ use App\Models\Message;
 use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 
 /**
@@ -124,13 +125,18 @@ class ChatController extends Controller
 
         if ($request->hasFile('anexo')) {
             $arquivo = $request->file('anexo');
-            $caminho = $arquivo->store(Message::PASTA, 'local');
+
+            // Lê nome, tipo e tamanho ANTES de mover (depois o temporário não existe mais)
             $mensagem->fill([
-                'anexo_arquivo' => basename($caminho),
                 'anexo_nome' => mb_substr($arquivo->getClientOriginalName(), 0, 255),
                 'anexo_mime' => $arquivo->getMimeType() ?: 'application/octet-stream',
                 'anexo_tamanho' => (int) $arquivo->getSize(),
             ]);
+
+            // move() em vez de store(): evita o erro "Path must not be empty" do Windows/Laragon
+            $nome = Str::random(40).'.'.($arquivo->guessExtension() ?: 'bin');
+            $arquivo->move(Storage::disk('local')->path(Message::PASTA), $nome);
+            $mensagem->anexo_arquivo = $nome;
         }
 
         $mensagem->save();

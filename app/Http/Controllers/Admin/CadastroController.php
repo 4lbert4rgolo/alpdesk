@@ -29,6 +29,8 @@ class CadastroController extends Controller
             'coluna' => 'sector_id',
             'vazio' => 'sem setor',
             'tabelasLigadas' => ['users', 'equipment', 'tasks', 'task_templates'],
+            // Público dos conteúdos da Central de Ajuda (tabela de ligação e coluna)
+            'pivoAjuda' => ['help_article_sector', 'sector_id'],
         ],
         'empresas' => [
             'modelo' => Store::class,
@@ -42,6 +44,7 @@ class CadastroController extends Controller
             'coluna' => 'store_id',
             'vazio' => 'sem empresa',
             'tabelasLigadas' => ['users', 'equipment'],
+            'pivoAjuda' => ['help_article_store', 'store_id'],
         ],
     ];
 
@@ -130,11 +133,14 @@ class CadastroController extends Controller
 
         $destino = ! empty($dados['mover_para']) ? $config['modelo']::find($dados['mover_para']) : null;
         $movidos = 0;
+        $rascunhos = 0;
 
-        DB::transaction(function () use ($config, $item, $destino, &$movidos) {
+        DB::transaction(function () use ($config, $item, $destino, &$movidos, &$rascunhos) {
             foreach ($config['tabelasLigadas'] as $tabela) {
                 $movidos += DB::table($tabela)->where($config['coluna'], $item->id)->update([$config['coluna'] => $destino?->id]);
             }
+
+            $rascunhos = $this->ajustarPublicoDaAjuda($config['pivoAjuda'], $item->id, $destino?->id);
 
             $item->delete();
         });
@@ -147,7 +153,49 @@ class CadastroController extends Controller
                 : " {$movidos} vínculo(s) ficaram {$config['vazio']}.";
         }
 
+        if ($rascunhos > 0) {
+            $mensagem .= " {$rascunhos} conteúdo(s) da Central de Ajuda eram só para {$item->name} e voltaram para rascunho: revise o público antes de publicar de novo.";
+        }
+
         return redirect()->route('admin.cadastros.index', $tipo)->with('msg', $mensagem);
+    }
+
+    /**
+     * Central de Ajuda: conteúdo SEM setor (ou empresa) marcado vale para TODOS.
+     * Se o item excluído fosse o único público de um conteúdo, a ligação sumiria junto
+     * (cascade) e uma circular restrita passaria a aparecer para todo mundo.
+     *
+     * - Com destino ("mover para"): o conteúdo passa a valer para o destino.
+     * - Sem destino: o conteúdo que ficaria sem público vira rascunho (some para quem usa).
+     *
+     * @param  array{0: string, 1: string}  $pivo  [tabela de ligação, coluna]
+     * @return int quantos conteúdos viraram rascunho
+     */
+    private function ajustarPublicoDaAjuda(array $pivo, int $itemId, ?int $destinoId): int
+    {
+        [$tabela, $coluna] = $pivo;
+
+        $artigos = DB::table($tabela)->where($coluna, $itemId)->pluck('help_article_id');
+
+        if ($artigos->isEmpty()) {
+            return 0;
+        }
+
+        if ($destinoId) {
+            // insertOrIgnore: se o conteúdo já era do destino, não duplica (chave primária composta)
+            DB::table($tabela)->insertOrIgnore(
+                $artigos->map(fn ($id) => ['help_article_id' => $id, $coluna => $destinoId])->all()
+            );
+        }
+
+        DB::table($tabela)->where($coluna, $itemId)->delete();
+
+        // Conteúdos que ficaram sem nenhum setor/empresa (ou seja, passariam a valer para todos)
+        $semPublico = $artigos->reject(fn ($id) => DB::table($tabela)->where('help_article_id', $id)->exists());
+
+        return $semPublico->isEmpty()
+            ? 0
+            : DB::table('help_articles')->whereIn('id', $semPublico)->where('publicado', true)->update(['publicado' => false]);
     }
 
     /**

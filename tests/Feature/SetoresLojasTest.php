@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Models\AccessGroup;
 use App\Models\Equipment;
+use App\Models\HelpArticle;
 use App\Models\Sector;
 use App\Models\Store;
 use App\Models\User;
@@ -145,6 +146,42 @@ class SetoresLojasTest extends TestCase
 
         $this->assertNull($loja->fresh());
         $this->assertNull($equipamento->fresh()->store_id);
+    }
+
+    public function test_excluir_setor_nao_abre_circular_restrita_para_todos(): void
+    {
+        $admin = $this->usuario('administrador');
+        $financeiro = Sector::create(['name' => 'Financeiro (teste)']);
+        $outro = Sector::create(['name' => 'Oficina (teste)']);
+
+        $soFinanceiro = HelpArticle::create(['tipo' => 'circular', 'titulo' => 'Só Financeiro', 'conteudo' => 'x', 'publicado' => true, 'publicado_em' => now()]);
+        $soFinanceiro->setores()->sync([$financeiro->id]);
+
+        $doisSetores = HelpArticle::create(['tipo' => 'circular', 'titulo' => 'Financeiro e Oficina', 'conteudo' => 'x', 'publicado' => true, 'publicado_em' => now()]);
+        $doisSetores->setores()->sync([$financeiro->id, $outro->id]);
+
+        $this->actingAs($admin)->delete('/admin/cadastros/setores/'.$financeiro->id, ['mover_para' => ''])->assertSessionHasNoErrors();
+
+        // Era só do setor excluído: vira rascunho (não aparece para todos)
+        $this->assertFalse($soFinanceiro->fresh()->publicado);
+        // Ainda tem outro setor: continua publicado, só para a Oficina
+        $this->assertTrue($doisSetores->fresh()->publicado);
+        $this->assertSame([$outro->id], $doisSetores->fresh()->setores->modelKeys());
+    }
+
+    public function test_excluir_empresa_movendo_leva_o_publico_da_ajuda_junto(): void
+    {
+        $admin = $this->usuario('administrador');
+        $antiga = Store::create(['name' => 'Filial antiga (teste)']);
+        $nova = Store::create(['name' => 'Filial nova (teste)']);
+
+        $artigo = HelpArticle::create(['tipo' => 'tutorial', 'titulo' => 'Só da filial', 'conteudo' => 'x', 'publicado' => true, 'publicado_em' => now()]);
+        $artigo->lojas()->sync([$antiga->id]);
+
+        $this->actingAs($admin)->delete('/admin/cadastros/empresas/'.$antiga->id, ['mover_para' => $nova->id])->assertSessionHasNoErrors();
+
+        $this->assertTrue($artigo->fresh()->publicado);
+        $this->assertSame([$nova->id], $artigo->fresh()->lojas->modelKeys());
     }
 
     public function test_nao_move_para_o_proprio_item(): void
