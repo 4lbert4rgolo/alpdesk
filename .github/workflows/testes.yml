@@ -103,7 +103,12 @@ jobs:
       # 8. Liga o sistema do jeito que ele roda no servidor (com cache de configuração,
       #    rotas e telas). Pega erros que os testes não pegam, por exemplo uma tela
       #    Blade com erro de sintaxe que nenhum teste abre. É o "npm run verificar" do TPMobile.
+      #    CACHE_STORE=array: o .env.example guarda o cache no banco (tabela "cache"), mas aqui
+      #    na pipeline não existe banco de verdade (os testes usam SQLite em memória). Sem isso,
+      #    o "optimize:clear" tenta limpar uma tabela que não existe e falha.
       - name: Conferir se o sistema liga como em produção
+        env:
+          CACHE_STORE: array
         run: |
           php artisan optimize
           php artisan route:list > /dev/null
