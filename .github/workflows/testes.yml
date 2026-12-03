@@ -11,11 +11,10 @@ name: Testes
 
 # "on" = QUANDO a pipeline roda
 on:
-  push:
-    branches: [master]
+  push:          # a cada envio, em QUALQUER branch (igual ao TPMobile)
   pull_request:
-    branches: [master]
   workflow_dispatch: # permite rodar na mão, pelo botão "Run workflow" na aba Actions
+# Quando esta pipeline termina VERDE no master, a pipeline "Publicar" (deploy.yml) começa.
 
 # Se você der dois pushes seguidos, a execução antiga é cancelada e só a nova continua
 concurrency:
@@ -101,7 +100,16 @@ jobs:
       - name: Rodar os testes
         run: php artisan test
 
-      # 8. Confere se alguma biblioteca tem falha de segurança conhecida.
+      # 8. Liga o sistema do jeito que ele roda no servidor (com cache de configuração,
+      #    rotas e telas). Pega erros que os testes não pegam, por exemplo uma tela
+      #    Blade com erro de sintaxe que nenhum teste abre. É o "npm run verificar" do TPMobile.
+      - name: Conferir se o sistema liga como em produção
+        run: |
+          php artisan optimize
+          php artisan route:list > /dev/null
+          php artisan optimize:clear
+
+      # 9. Confere se alguma biblioteca tem falha de segurança conhecida.
       #    Se achar alguma, o commit fica com X vermelho, igual a um teste que falhou.
       #    Para resolver: rodar "composer audit" no Laragon e atualizar a biblioteca indicada.
       - name: Auditoria de segurança das bibliotecas

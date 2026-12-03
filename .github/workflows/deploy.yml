@@ -1,0 +1,126 @@
+# Publicação automática do AlpDesk no servidor (igual ao deploy do TPMobile no Firebase).
+#
+# Como funciona:
+#   1. Você dá "git push" no master.
+#   2. A pipeline "Testes" roda (testes.yml).
+#   3. SÓ SE os testes terminarem VERDES, esta pipeline começa e atualiza o servidor.
+#      Um teste que falha trava a publicação: as lojas nunca recebem código quebrado.
+#
+# Enquanto o servidor (VPS) não existir, esta pipeline aparece como "pulada" (skipped)
+# na aba Actions. Ela só liga quando você cadastrar as variáveis e segredos abaixo.
+#
+# ---------------------------------------------------------------- O que cadastrar no GitHub
+# Repositório > Settings > Secrets and variables > Actions
+#
+#   Aba "Variables" (não são secretas):
+#     DEPLOY_HOST   IP ou endereço do servidor. Ex.: 203.0.113.10
+#     DEPLOY_USER   usuário do servidor que publica. Ex.: alpdesk
+#     DEPLOY_PATH   pasta do sistema no servidor. Ex.: /var/www/alpdesk
+#     DEPLOY_URL    endereço do site, para conferir se voltou. Ex.: https://portal.suaempresa.com.br
+#
+#   Aba "Secrets" (secretas: ninguém consegue ler depois de salvar, nem você):
+#     DEPLOY_SSH_KEY      chave PRIVADA SSH criada só para o GitHub publicar
+#     DEPLOY_KNOWN_HOSTS  "impressão digital" do servidor (comando: ssh-keyscan IP_DO_SERVIDOR)
+#
+# O passo a passo para criar a chave está em docs/DEPLOY.md, seção "Publicação automática".
+# ------------------------------------------------------------------------------------------
+
+name: Publicar
+
+on:
+  workflow_run:
+    workflows: [Testes]   # o "name:" do testes.yml
+    types: [completed]
+    branches: [master]
+
+# Nunca duas publicações ao mesmo tempo. Se chegar outra, espera a atual terminar
+# (cancel-in-progress: false = não interrompe uma publicação no meio).
+concurrency:
+  group: publicar-producao
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  publicar:
+    name: Atualizar o servidor
+    # Só publica se: (1) os testes passaram e (2) o servidor já foi cadastrado.
+    if: github.event.workflow_run.conclusion == 'success' && vars.DEPLOY_HOST != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # "environment": aparece na página do repositório como "producao", com o histórico
+    # de publicações. Em Settings > Environments dá até para exigir sua aprovação antes.
+    environment: producao
+
+    steps:
+      # Baixa EXATAMENTE o commit que passou nos testes (e não um que chegou depois)
+      - name: Baixar o código testado
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+
+      # O CSS e o JS são gerados aqui no GitHub e enviados prontos. Assim o servidor
+      # nem precisa ter Node instalado.
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Gerar CSS e JS
+        run: |
+          npm ci
+          npm run build
+
+      # Prepara a chave SSH (arquivo temporário, apagado quando a máquina do GitHub desliga)
+      - name: Preparar acesso ao servidor
+        env:
+          CHAVE: ${{ secrets.DEPLOY_SSH_KEY }}
+          CONHECIDOS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$CHAVE" > ~/.ssh/deploy
+          chmod 600 ~/.ssh/deploy
+          # known_hosts: o GitHub só conversa com o SEU servidor. Se alguém se passar
+          # por ele, a impressão digital não bate e a publicação para.
+          printf '%s\n' "$CONHECIDOS" > ~/.ssh/known_hosts
+
+      # Envia a pasta public/build (CSS e JS gerados) para o servidor.
+      # --delete apaga no servidor os arquivos antigos que não existem mais.
+      - name: Enviar CSS e JS
+        env:
+          DESTINO: ${{ vars.DEPLOY_USER }}@${{ vars.DEPLOY_HOST }}
+          PASTA: ${{ vars.DEPLOY_PATH }}
+        run: |
+          rsync -az --delete -e "ssh -i ~/.ssh/deploy" public/build/ "$DESTINO:$PASTA/public/build/"
+
+      # Roda o scripts/deploy.sh no servidor: modo manutenção, git pull, composer install,
+      # migrations e cache. Se algo der errado, o próprio script tira o modo manutenção.
+      - name: Atualizar o sistema no servidor
+        env:
+          DESTINO: ${{ vars.DEPLOY_USER }}@${{ vars.DEPLOY_HOST }}
+          PASTA: ${{ vars.DEPLOY_PATH }}
+          COMMIT: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          ssh -i ~/.ssh/deploy "$DESTINO" "cd '$PASTA' && ./scripts/deploy.sh '$COMMIT'"
+
+      # Confere se o site respondeu depois da atualização (rota /up, que o Laravel já tem)
+      - name: Conferir se o site está no ar
+        env:
+          ENDERECO: ${{ vars.DEPLOY_URL }}
+        run: |
+          if [ -z "$ENDERECO" ]; then
+            echo "::notice::Cadastre a variável DEPLOY_URL (ex.: https://portal.suaempresa.com.br) para conferir o site depois de publicar."
+            exit 0
+          fi
+          for tentativa in 1 2 3 4 5; do
+            if curl -fsS --max-time 10 "$ENDERECO/up" > /dev/null; then
+              echo "Site no ar."
+              exit 0
+            fi
+            echo "Ainda não respondeu (tentativa $tentativa de 5). Esperando 10 s..."
+            sleep 10
+          done
+          echo "::error::O site não respondeu em $ENDERECO/up depois de publicar. Confira o servidor."
+          exit 1

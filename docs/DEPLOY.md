@@ -153,9 +153,43 @@ schtasks /Create /TN "AlpDesk Backup" /SC DAILY /ST 17:30 /TR "powershell -NoPro
 
 ## 8. Atualizações
 
+### À mão
+
 ```
-cd /var/www/alpdesk && ./scripts/deploy.sh
+cd /var/www/alpdesk && npm ci && npm run build && ./scripts/deploy.sh
 ```
+
+### Publicação automática (GitHub Actions)
+
+Depois de configurada, basta `git push` no `master`: a pipeline **Testes** roda e, se ficar verde,
+a pipeline **Publicar** (`.github/workflows/deploy.yml`) atualiza o servidor sozinha.
+Teste vermelho = nada é publicado.
+
+1. **No servidor**, como o usuário que publica (ex.: `alpdesk`), crie uma chave só para o GitHub:
+   ```
+   ssh-keygen -t ed25519 -C "github-actions-alpdesk" -f ~/.ssh/github_deploy -N ""
+   cat ~/.ssh/github_deploy.pub >> ~/.ssh/authorized_keys
+   cat ~/.ssh/github_deploy        # chave PRIVADA: copie tudo, inclusive as linhas BEGIN/END
+   ```
+2. **No seu computador**, pegue a impressão digital do servidor:
+   ```
+   ssh-keyscan IP_DO_SERVIDOR
+   ```
+3. **No GitHub** (Settings > Secrets and variables > Actions):
+   - *Secrets*: `DEPLOY_SSH_KEY` (a chave privada do passo 1) e `DEPLOY_KNOWN_HOSTS` (o resultado do passo 2).
+   - *Variables*: `DEPLOY_HOST` (IP), `DEPLOY_USER` (ex.: `alpdesk`), `DEPLOY_PATH` (ex.: `/var/www/alpdesk`)
+     e `DEPLOY_URL` (ex.: `https://portal.suaempresa.com.br`).
+4. Apague a chave privada do servidor depois de copiar: `rm ~/.ssh/github_deploy` (a pública continua no `authorized_keys`).
+5. Opcional: em Settings > Environments > `producao`, marque "Required reviewers" para o GitHub pedir
+   a sua aprovação antes de cada publicação.
+
+Para publicar de novo sem mudar código: aba Actions > Testes > Run workflow (no `master`).
+
+### Auditoria mensal
+
+A pipeline **Dependências** (`.github/workflows/dependencias.yml`) roda todo dia 1º e quando o
+`composer.lock`/`package-lock.json` muda. Se achar falha de segurança, o GitHub manda e-mail.
+Para corrigir: `composer audit` no Laragon, atualizar a biblioteca, `php artisan test`, commit.
 
 ## 9. Servidor dentro da empresa (Cloudflare Tunnel + Access)
 

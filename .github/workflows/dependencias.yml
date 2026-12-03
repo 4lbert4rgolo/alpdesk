@@ -1,0 +1,82 @@
+# Auditoria das dependências do AlpDesk (igual à do TPMobile).
+#
+# Por que existe: a pipeline "Testes" só roda quando você envia código. Se uma falha de
+# segurança for descoberta numa biblioteca num mês em que você não mexeu no projeto,
+# ninguém fica sabendo. Esta pipeline confere sozinha, todo dia 1º, e manda e-mail se achar algo.
+#
+# Roda:
+#  - todo dia 1º do mês (agendado);
+#  - quando composer.json, composer.lock, package.json ou package-lock.json mudam;
+#  - à mão: aba Actions > Dependências > Run workflow.
+#
+# Só mostra o relatório e avisa: NÃO atualiza nada sozinha. Atualizar é com você,
+# no Laragon, rodando os testes antes (foi o que fizemos com o Symfony em 03/12).
+
+name: Dependências
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'composer.json'
+      - 'composer.lock'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/dependencias.yml'
+  schedule:
+    # Formato do cron: minuto hora dia mês dia-da-semana, no horário UTC.
+    # "17 12 1 * *" = dia 1º de todo mês, às 12:17 UTC (09:17 em Brasília).
+    # Minuto 17 de propósito: às horas cheias o GitHub fica lotado e atrasa.
+    - cron: '17 12 1 * *'
+
+permissions:
+  contents: read
+
+jobs:
+  php:
+    name: Bibliotecas PHP (Composer)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mbstring, pdo_sqlite, sqlite3, gd, zip, intl, bcmath, exif, fileinfo
+          coverage: none
+          tools: composer:v2
+
+      # Só lê o composer.lock: não precisa instalar nada para conferir as versões
+      - name: Versões mais novas disponíveis (só informativo)
+        run: composer outdated --direct --locked || true
+
+      # "composer audit" falha (X vermelho + e-mail) se alguma biblioteca tiver falha conhecida
+      - name: Falhas de segurança conhecidas
+        run: composer audit --locked
+
+  javascript:
+    name: Bibliotecas JavaScript (npm)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+
+      # "|| true" = mostra o relatório completo, mas não falha aqui
+      - name: Relatório completo (inclui ferramentas de desenvolvimento)
+        run: npm audit || true
+
+      - name: Versões mais novas disponíveis (só informativo)
+        run: |
+          npm ci --no-audit --no-fund
+          npm outdated || true
+
+      # O que importa de verdade: falha só para gravidade ALTA ou CRÍTICA.
+      # (No AlpDesk o JavaScript vira arquivos estáticos no "npm run build"; por isso
+      # falhas baixas em ferramentas de build não precisam travar nada.)
+      - name: Falha se houver vulnerabilidade alta ou crítica
+        run: npm audit --audit-level=high
